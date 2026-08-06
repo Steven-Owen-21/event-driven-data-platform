@@ -1,0 +1,198 @@
+{
+  "Comment": "Order Processing Workflow - validates, routes, processes orders",
+  "StartAt": "ValidateOrder",
+  "TimeoutSeconds": 300,
+  "States": {
+    "ValidateOrder": {
+      "Type": "Task",
+      "Resource": "${validation_lambda_arn}",
+      "Retry": [
+        {
+          "ErrorEquals": ["States.TaskFailed"],
+          "IntervalSeconds": 1,
+          "BackoffRate": 2.0,
+          "MaxAttempts": 3
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "ResultPath": "$.error",
+          "Next": "ErrorHandler"
+        }
+      ],
+      "Next": "CheckOrderValue"
+    },
+    "CheckOrderValue": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Variable": "$.total_value",
+          "NumericGreaterThan": 500,
+          "Next": "HumanApproval"
+        }
+      ],
+      "Default": "ParallelProcessing"
+    },
+    "HumanApproval": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::sqs:sendMessage.waitForTaskToken",
+      "Parameters": {
+        "QueueUrl": "${approval_queue_url}",
+        "MessageBody": {
+          "TaskToken.$": "$$.Task.Token",
+          "OrderId.$": "$.order_id",
+          "TotalValue.$": "$.total_value"
+        }
+      },
+      "TimeoutSeconds": 3600,
+      "Catch": [
+        {
+          "ErrorEquals": ["States.Timeout", "States.TaskFailed"],
+          "ResultPath": "$.error",
+          "Next": "ErrorHandler"
+        }
+      ],
+      "Next": "ParallelProcessing"
+    },
+    "ParallelProcessing": {
+      "Type": "Parallel",
+      "Branches": [
+        {
+          "StartAt": "ReserveInventory",
+          "States": {
+            "ReserveInventory": {
+              "Type": "Task",
+              "Resource": "${inventory_lambda_arn}",
+              "Retry": [
+                {
+                  "ErrorEquals": ["States.TaskFailed"],
+                  "IntervalSeconds": 1,
+                  "BackoffRate": 2.0,
+                  "MaxAttempts": 3
+                }
+              ],
+              "End": true
+            }
+          }
+        },
+        {
+          "StartAt": "CapturePayment",
+          "States": {
+            "CapturePayment": {
+              "Type": "Task",
+              "Resource": "${payment_lambda_arn}",
+              "Retry": [
+                {
+                  "ErrorEquals": ["States.TaskFailed"],
+                  "IntervalSeconds": 1,
+                  "BackoffRate": 2.0,
+                  "MaxAttempts": 3
+                }
+              ],
+              "End": true
+            }
+          }
+        }
+      ],
+      "TimeoutSeconds": 30,
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "ResultPath": "$.error",
+          "Next": "ErrorHandler"
+        }
+      ],
+      "ResultPath": "$.parallel_results",
+      "Next": "ProcessLineItems"
+    },
+    "ProcessLineItems": {
+      "Type": "Map",
+      "ItemsPath": "$.items",
+      "MaxConcurrency": 5,
+      "Iterator": {
+        "StartAt": "EnrichItem",
+        "States": {
+          "EnrichItem": {
+            "Type": "Task",
+            "Resource": "${enrichment_lambda_arn}",
+            "Retry": [
+              {
+                "ErrorEquals": ["States.TaskFailed"],
+                "IntervalSeconds": 1,
+                "BackoffRate": 2.0,
+                "MaxAttempts": 3
+              }
+            ],
+            "End": true
+          }
+        }
+      },
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "ResultPath": "$.error",
+          "Next": "ErrorHandler"
+        }
+      ],
+      "ResultPath": "$.enriched_items",
+      "Next": "SendFulfilmentNotification"
+    },
+    "SendFulfilmentNotification": {
+      "Type": "Task",
+      "Resource": "${notification_lambda_arn}",
+      "Retry": [
+        {
+          "ErrorEquals": ["States.TaskFailed"],
+          "IntervalSeconds": 1,
+          "BackoffRate": 2.0,
+          "MaxAttempts": 3
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "ResultPath": "$.error",
+          "Next": "ErrorHandler"
+        }
+      ],
+      "Next": "PublishCompletionEvent"
+    },
+    "PublishCompletionEvent": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::events:putEvents",
+      "Parameters": {
+        "Entries": [
+          {
+            "Source": "ecommerce.orchestration",
+            "DetailType": "workflow.completed",
+            "Detail": {
+              "order_id.$": "$.order_id",
+              "status": "completed"
+            },
+            "EventBusName": "${event_bus_name}"
+          }
+        ]
+      },
+      "End": true
+    },
+    "ErrorHandler": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::events:putEvents",
+      "Parameters": {
+        "Entries": [
+          {
+            "Source": "ecommerce.orchestration",
+            "DetailType": "workflow.failed",
+            "Detail": {
+              "order_id.$": "$.order_id",
+              "error.$": "$.error"
+            },
+            "EventBusName": "${event_bus_name}"
+          }
+        ]
+      },
+      "End": true
+    }
+  }
+}

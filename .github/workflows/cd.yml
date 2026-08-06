@@ -1,0 +1,76 @@
+name: CD - Integration Tests
+
+on:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+env:
+  PYTHON_VERSION: "3.11"
+  AWS_DEFAULT_REGION: eu-west-2
+  AWS_ACCESS_KEY_ID: test
+  AWS_SECRET_ACCESS_KEY: test
+  AWS_ENDPOINT_URL: http://localhost:4566
+
+jobs:
+  integration-tests:
+    name: Integration Tests (LocalStack)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ env.PYTHON_VERSION }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: "pip"
+
+      - name: Install dependencies
+        working-directory: event-driven-data-platform
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-dev.txt
+
+      - name: Start LocalStack
+        working-directory: event-driven-data-platform
+        run: |
+          docker compose up -d
+          echo "Waiting for LocalStack to be ready..."
+          timeout 60 bash -c 'until curl -sf http://localhost:4566/_localstack/health; do sleep 2; done'
+          echo "LocalStack is ready."
+
+      - name: Deploy infrastructure to LocalStack
+        working-directory: event-driven-data-platform
+        run: |
+          python scripts/deploy_local.py
+
+      - name: Run integration tests
+        working-directory: event-driven-data-platform
+        run: |
+          python -m pytest tests/integration/ -m integration -v --tb=short --junitxml=reports/integration-results.xml
+
+      - name: Run property-based tests (200 examples)
+        working-directory: event-driven-data-platform
+        env:
+          HYPOTHESIS_PROFILE: ci
+        run: |
+          python -m pytest tests/property/ -m property -v --tb=short --junitxml=reports/property-results.xml
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results
+          path: event-driven-data-platform/reports/
+          retention-days: 14
+
+      - name: Tear down LocalStack
+        if: always()
+        working-directory: event-driven-data-platform
+        run: |
+          docker compose down -v

@@ -1,0 +1,27 @@
+{
+  "mapping_version": "1.0",
+  "description": "Legacy e-commerce system field mapping to platform event schema",
+  "field_mappings": {
+    "orderNumber": "order_id",
+    "custRef": "customer_id",
+    "custTier": "customer_tier",
+    "orderTotal": "total_value",
+    "curr": "currency",
+    "ts": "timestamp",
+    "region": "source_region",
+    "lineItems": "items"
+  },
+  "item_mappings": {
+    "sku": "product_id",
+    "desc": "product_name",
+    "cat": "category",
+    "qty": "quantity",
+    "price": "unit_price"
+  },
+  "event_type_mappings": {
+    "NEW_ORDER": "order.placed",
+    "PAY_CONF": "payment.processed",
+    "SHIP_OUT": "order.shipped",
+    "INV_UPD": "inventory.updated"
+  }
+}

@@ -1,0 +1,38 @@
+﻿{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "OrderShippedEvent",
+  "type": "object",
+  "required": [
+    "shipment_id",
+    "order_id",
+    "carrier",
+    "tracking_number",
+    "estimated_delivery",
+    "timestamp"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "shipment_id": {
+      "type": "string",
+      "pattern": "^SHP-[A-Z0-9]{8}$"
+    },
+    "order_id": {
+      "type": "string",
+      "pattern": "^ORD-[A-Z0-9]{8}$"
+    },
+    "carrier": {
+      "type": "string"
+    },
+    "tracking_number": {
+      "type": "string"
+    },
+    "estimated_delivery": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "timestamp": {
+      "type": "string",
+      "format": "date-time"
+    }
+  }
+}

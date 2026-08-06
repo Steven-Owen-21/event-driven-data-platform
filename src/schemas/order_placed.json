@@ -1,0 +1,84 @@
+﻿{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "OrderPlacedEvent",
+  "type": "object",
+  "required": [
+    "order_id",
+    "customer_id",
+    "customer_tier",
+    "items",
+    "total_value",
+    "currency",
+    "timestamp",
+    "source_region"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "order_id": {
+      "type": "string",
+      "pattern": "^ORD-[A-Z0-9]{8}$"
+    },
+    "customer_id": {
+      "type": "string",
+      "pattern": "^CUS-[A-Z0-9]{8}$"
+    },
+    "customer_tier": {
+      "type": "string",
+      "enum": ["bronze", "silver", "gold", "platinum"]
+    },
+    "items": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/definitions/OrderItem"
+      }
+    },
+    "total_value": {
+      "type": "number",
+      "minimum": 0.01
+    },
+    "currency": {
+      "type": "string",
+      "enum": ["GBP", "EUR", "USD"]
+    },
+    "timestamp": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "source_region": {
+      "type": "string"
+    }
+  },
+  "definitions": {
+    "OrderItem": {
+      "type": "object",
+      "required": [
+        "product_id",
+        "product_name",
+        "category",
+        "quantity",
+        "unit_price"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "product_id": {
+          "type": "string"
+        },
+        "product_name": {
+          "type": "string"
+        },
+        "category": {
+          "type": "string"
+        },
+        "quantity": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "unit_price": {
+          "type": "number",
+          "minimum": 0.01
+        }
+      }
+    }
+  }
+}

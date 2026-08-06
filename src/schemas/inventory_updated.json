@@ -1,0 +1,39 @@
+﻿{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "InventoryUpdatedEvent",
+  "type": "object",
+  "required": [
+    "product_id",
+    "warehouse_id",
+    "quantity_change",
+    "new_quantity",
+    "reason",
+    "timestamp"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "product_id": {
+      "type": "string",
+      "pattern": "^PRD-[A-Z0-9]{8}$"
+    },
+    "warehouse_id": {
+      "type": "string",
+      "pattern": "^WH-[A-Z0-9]{6}$"
+    },
+    "quantity_change": {
+      "type": "integer"
+    },
+    "new_quantity": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "reason": {
+      "type": "string",
+      "enum": ["sale", "restock", "adjustment", "return"]
+    },
+    "timestamp": {
+      "type": "string",
+      "format": "date-time"
+    }
+  }
+}

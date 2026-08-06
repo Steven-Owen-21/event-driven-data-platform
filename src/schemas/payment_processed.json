@@ -1,0 +1,45 @@
+﻿{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "PaymentProcessedEvent",
+  "type": "object",
+  "required": [
+    "payment_id",
+    "order_id",
+    "amount",
+    "currency",
+    "payment_method",
+    "status",
+    "timestamp"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "payment_id": {
+      "type": "string",
+      "pattern": "^PAY-[A-Z0-9]{8}$"
+    },
+    "order_id": {
+      "type": "string",
+      "pattern": "^ORD-[A-Z0-9]{8}$"
+    },
+    "amount": {
+      "type": "number",
+      "minimum": 0.01
+    },
+    "currency": {
+      "type": "string",
+      "enum": ["GBP", "EUR", "USD"]
+    },
+    "payment_method": {
+      "type": "string",
+      "enum": ["credit_card", "debit_card", "bank_transfer", "paypal"]
+    },
+    "status": {
+      "type": "string",
+      "enum": ["confirmed", "failed", "refunded"]
+    },
+    "timestamp": {
+      "type": "string",
+      "format": "date-time"
+    }
+  }
+}

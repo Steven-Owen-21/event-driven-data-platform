@@ -1,0 +1,22 @@
+# Development and testing dependencies
+-r requirements.txt
+
+# Testing
+pytest>=7.4.0
+pytest-cov>=4.1.0
+hypothesis>=6.92.0
+moto[all]>=5.0.0
+
+# Linting and formatting
+black>=24.1.0
+ruff>=0.2.0
+mypy>=1.8.0
+
+# Build
+build>=1.0.0
+
+# Security scanning
+checkov>=3.2.0
+
+# Type stubs
+boto3-stubs[essential]>=1.34.0

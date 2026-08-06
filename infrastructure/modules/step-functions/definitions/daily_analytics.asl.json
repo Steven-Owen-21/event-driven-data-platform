@@ -1,0 +1,102 @@
+{
+  "Comment": "Daily Analytics Pipeline - crawlers, queries, results, notification",
+  "StartAt": "TriggerGlueCrawlers",
+  "States": {
+    "TriggerGlueCrawlers": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::glue:startCrawler",
+      "Parameters": {
+        "Name": "${crawler_name}"
+      },
+      "Retry": [
+        {
+          "ErrorEquals": ["States.TaskFailed"],
+          "IntervalSeconds": 5,
+          "BackoffRate": 2.0,
+          "MaxAttempts": 3
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "ResultPath": "$.error",
+          "Next": "PipelineErrorHandler"
+        }
+      ],
+      "Next": "WaitForCrawlerCompletion"
+    },
+    "WaitForCrawlerCompletion": {
+      "Type": "Wait",
+      "Seconds": 30,
+      "Next": "CheckCrawlerStatus"
+    },
+    "CheckCrawlerStatus": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::aws-sdk:glue:getCrawler",
+      "Parameters": {
+        "Name": "${crawler_name}"
+      },
+      "ResultPath": "$.crawler_status",
+      "Next": "IsCrawlerComplete"
+    },
+    "IsCrawlerComplete": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Variable": "$.crawler_status.Crawler.State",
+          "StringEquals": "READY",
+          "Next": "ExecuteAthenaQueries"
+        }
+      ],
+      "Default": "WaitForCrawlerCompletion"
+    },
+    "ExecuteAthenaQueries": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::athena:startQueryExecution.sync",
+      "Parameters": {
+        "QueryString": "${daily_query}",
+        "WorkGroup": "${athena_workgroup}",
+        "ResultConfiguration": {
+          "OutputLocation": "${query_results_location}"
+        }
+      },
+      "Retry": [
+        {
+          "ErrorEquals": ["States.TaskFailed"],
+          "IntervalSeconds": 5,
+          "BackoffRate": 2.0,
+          "MaxAttempts": 2
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "ResultPath": "$.error",
+          "Next": "PipelineErrorHandler"
+        }
+      ],
+      "ResultPath": "$.query_results",
+      "Next": "SendSummaryNotification"
+    },
+    "SendSummaryNotification": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::sns:publish",
+      "Parameters": {
+        "TopicArn": "${notification_topic_arn}",
+        "Subject": "Daily Analytics Pipeline Complete",
+        "Message.$": "States.Format('Daily analytics pipeline completed successfully. Query execution ID: {}', $.query_results.QueryExecution.QueryExecutionId)"
+      },
+      "End": true
+    },
+    "PipelineErrorHandler": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::sns:publish",
+      "Parameters": {
+        "TopicArn": "${notification_topic_arn}",
+        "Subject": "Daily Analytics Pipeline FAILED",
+        "Message.$": "States.Format('Pipeline failed with error: {}', $.error)"
+      },
+      "End": true
+    }
+  }
+}

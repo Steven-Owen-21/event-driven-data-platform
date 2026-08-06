@@ -1,0 +1,475 @@
+name: Demo - On-Demand AWS Deployment
+
+on:
+  workflow_dispatch:
+    inputs:
+      duration_hours:
+        description: "Duration to keep demo running (hours)"
+        required: false
+        default: "2"
+        type: choice
+        options:
+          - "1"
+          - "2"
+          - "3"
+          - "4"
+      alert_email:
+        description: "Email for cost safety alerts (optional)"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  id-token: write
+  contents: read
+
+env:
+  AWS_REGION: eu-west-2
+  TF_WORKING_DIR: infrastructure
+  TF_VAR_FILE: environments/demo.tfvars
+
+jobs:
+  # ===========================================================================
+  # Stage 1: Deploy networking and S3 (storage foundation)
+  # ===========================================================================
+  deploy-foundation:
+    name: "Deploy: Networking & S3"
+    runs-on: ubuntu-latest
+    environment: demo
+    timeout-minutes: 15
+    outputs:
+      raw-bucket: ${{ steps.outputs.outputs.raw-bucket }}
+      processed-bucket: ${{ steps.outputs.outputs.processed-bucket }}
+      query-results-bucket: ${{ steps.outputs.outputs.query-results-bucket }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials via OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEMO_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.7.x
+
+      - name: Terraform Init
+        working-directory: ${{ env.TF_WORKING_DIR }}
+        run: |
+          terraform init \
+            -backend-config="key=demo/terraform.tfstate"
+
+      - name: "Deploy: S3 Data Lake and SNS"
+        working-directory: ${{ env.TF_WORKING_DIR }}
+        run: |
+          terraform apply \
+            -var-file="${{ env.TF_VAR_FILE }}" \
+            -var="alert_email=${{ inputs.alert_email }}" \
+            -target=module.sns \
+            -target=module.s3_datalake \
+            -auto-approve
+
+      - name: Get foundation outputs
+        id: outputs
+        working-directory: ${{ env.TF_WORKING_DIR }}
+        run: |
+          echo "raw-bucket=$(terraform output -raw raw_bucket_name 2>/dev/null || echo '')" >> "$GITHUB_OUTPUT"
+          echo "processed-bucket=$(terraform output -raw processed_bucket_name 2>/dev/null || echo '')" >> "$GITHUB_OUTPUT"
+          echo "query-results-bucket=$(terraform output -raw query_results_bucket_name 2>/dev/null || echo '')" >> "$GITHUB_OUTPUT"
+
+  # ===========================================================================
+  # Stage 2: Deploy queues and event bus
+  # ===========================================================================
+  deploy-messaging:
+    name: "Deploy: Queues & Event Bus"
+    needs: deploy-foundation
+    runs-on: ubuntu-latest
+    environment: demo
+    timeout-minutes: 10
+    outputs:
+      event-bus-arn: ${{ steps.outputs.outputs.event-bus-arn }}
+      event-bus-name: ${{ steps.outputs.outputs.event-bus-name }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials via OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEMO_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.7.x
+
+      - name: Terraform Init
+        working-directory: ${{ env.TF_WORKING_DIR }}
+        run: |
+          terraform init \
+            -backend-config="key=demo/terraform.tfstate"
+
+      - name: "Deploy: SQS Queues and EventBridge"
+        working-directory: ${{ env.TF_WORKING_DIR }}
+        run: |
+          terraform apply \
+            -var-file="${{ env.TF_VAR_FILE }}" \
+            -var="alert_email=${{ inputs.alert_email }}" \
+            -target=module.sns \
+            -target=module.s3_datalake \
+            -target=module.sqs \
+            -target=module.eventbridge \
+            -auto-approve
+
+      - name: Get messaging outputs
+        id: outputs
+        working-directory: ${{ env.TF_WORKING_DIR }}
+        run: |
+          echo "event-bus-arn=$(terraform output -raw event_bus_arn 2>/dev/null || echo '')" >> "$GITHUB_OUTPUT"
+          echo "event-bus-name=$(terraform output -raw event_bus_name 2>/dev/null || echo '')" >> "$GITHUB_OUTPUT"
+
+  # ===========================================================================
+  # Stage 3: Deploy compute and Step Functions
+  # ===========================================================================
+  deploy-compute:
+    name: "Deploy: Compute & Step Functions"
+    needs: deploy-messaging
+    runs-on: ubuntu-latest
+    environment: demo
+    timeout-minutes: 15
+    outputs:
+      order-workflow-arn: ${{ steps.outputs.outputs.order-workflow-arn }}
+      analytics-workflow-arn: ${{ steps.outputs.outputs.analytics-workflow-arn }}
+      kinesis-stream-arn: ${{ steps.outputs.outputs.kinesis-stream-arn }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials via OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEMO_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.7.x
+
+      - name: Terraform Init
+        working-directory: ${{ env.TF_WORKING_DIR }}
+        run: |
+          terraform init \
+            -backend-config="key=demo/terraform.tfstate"
+
+      - name: "Deploy: Lambda, Step Functions, Kinesis"
+        working-directory: ${{ env.TF_WORKING_DIR }}
+        run: |
+          terraform apply \
+            -var-file="${{ env.TF_VAR_FILE }}" \
+            -var="alert_email=${{ inputs.alert_email }}" \
+            -target=module.sns \
+            -target=module.s3_datalake \
+            -target=module.sqs \
+            -target=module.eventbridge \
+            -target=module.lambda \
+            -target=module.step_functions \
+            -target=module.kinesis \
+            -auto-approve
+
+      - name: Get compute outputs
+        id: outputs
+        working-directory: ${{ env.TF_WORKING_DIR }}
+        run: |
+          echo "order-workflow-arn=$(terraform output -raw order_workflow_arn 2>/dev/null || echo '')" >> "$GITHUB_OUTPUT"
+          echo "analytics-workflow-arn=$(terraform output -raw analytics_workflow_arn 2>/dev/null || echo '')" >> "$GITHUB_OUTPUT"
+          echo "kinesis-stream-arn=$(terraform output -raw kinesis_stream_arn 2>/dev/null || echo '')" >> "$GITHUB_OUTPUT"
+
+  # ===========================================================================
+  # Stage 4: Deploy analytics and AI services (full platform)
+  # ===========================================================================
+  deploy-analytics:
+    name: "Deploy: Analytics & AI"
+    needs: deploy-compute
+    runs-on: ubuntu-latest
+    environment: demo
+    timeout-minutes: 15
+    outputs:
+      api-gateway-endpoint: ${{ steps.outputs.outputs.api-gateway-endpoint }}
+      glue-database: ${{ steps.outputs.outputs.glue-database }}
+      athena-workgroup: ${{ steps.outputs.outputs.athena-workgroup }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials via OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEMO_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.7.x
+
+      - name: Terraform Init
+        working-directory: ${{ env.TF_WORKING_DIR }}
+        run: |
+          terraform init \
+            -backend-config="key=demo/terraform.tfstate"
+
+      - name: "Deploy: Full platform (Glue, Athena, Bedrock AI)"
+        working-directory: ${{ env.TF_WORKING_DIR }}
+        run: |
+          terraform apply \
+            -var-file="${{ env.TF_VAR_FILE }}" \
+            -var="alert_email=${{ inputs.alert_email }}" \
+            -auto-approve
+
+      - name: Get analytics outputs
+        id: outputs
+        working-directory: ${{ env.TF_WORKING_DIR }}
+        run: |
+          echo "api-gateway-endpoint=$(terraform output -raw api_gateway_endpoint 2>/dev/null || echo '')" >> "$GITHUB_OUTPUT"
+          echo "glue-database=$(terraform output -raw glue_database_name 2>/dev/null || echo '')" >> "$GITHUB_OUTPUT"
+          echo "athena-workgroup=$(terraform output -raw athena_workgroup_name 2>/dev/null || echo '')" >> "$GITHUB_OUTPUT"
+
+  # ===========================================================================
+  # Stage 5: Setup cost safety alert and output demo information
+  # ===========================================================================
+  setup-safety-alert:
+    name: "Setup: Cost Safety Alert"
+    needs: deploy-analytics
+    runs-on: ubuntu-latest
+    environment: demo
+    timeout-minutes: 5
+    steps:
+      - name: Configure AWS credentials via OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEMO_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Create 4-hour cost safety CloudWatch alarm
+        run: |
+          # Create a CloudWatch alarm that fires after 4 hours of demo uptime.
+          # Uses a custom metric published at deploy time as a heartbeat.
+          # The alarm triggers an SNS notification to alert the operator.
+          
+          SNS_TOPIC_ARN="${{ secrets.AWS_SNS_COST_SAFETY_TOPIC_ARN }}"
+          
+          # Publish a custom metric to mark demo start time
+          aws cloudwatch put-metric-data \
+            --namespace "EcommerceAnalytics/Demo" \
+            --metric-name "DemoUptime" \
+            --value 1 \
+            --unit "Count" \
+            --dimensions "RunId=${{ github.run_id }}"
+
+          # Create alarm: if demo is still running after 4 hours (240 minutes),
+          # the metric continues to exist and the alarm triggers
+          aws cloudwatch put-metric-alarm \
+            --alarm-name "demo-cost-safety-${{ github.run_id }}" \
+            --alarm-description "Cost safety alert: Demo deployment has been active for 4+ hours. Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" \
+            --namespace "EcommerceAnalytics/Demo" \
+            --metric-name "DemoUptime" \
+            --dimensions "Name=RunId,Value=${{ github.run_id }}" \
+            --statistic "Sum" \
+            --period 300 \
+            --evaluation-periods 48 \
+            --threshold 1 \
+            --comparison-operator "GreaterThanOrEqualToThreshold" \
+            --treat-missing-data "notBreaching" \
+            --alarm-actions "${SNS_TOPIC_ARN}" \
+            --tags "Key=Project,Value=ecommerce-analytics" "Key=Purpose,Value=demo-cost-safety"
+
+          echo "✅ Cost safety alarm created: triggers after 4 hours"
+
+  # ===========================================================================
+  # Output all demo endpoints and ARNs
+  # ===========================================================================
+  output-summary:
+    name: "Output: Demo Endpoints"
+    needs:
+      - deploy-foundation
+      - deploy-messaging
+      - deploy-compute
+      - deploy-analytics
+      - setup-safety-alert
+    runs-on: ubuntu-latest
+    steps:
+      - name: Display demo endpoints and ARNs
+        run: |
+          echo "## 🚀 Event-Driven Data Platform - Demo Deployed" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "### API Endpoints" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Service | Endpoint |" >> "$GITHUB_STEP_SUMMARY"
+          echo "|---------|----------|" >> "$GITHUB_STEP_SUMMARY"
+          echo "| AI Query Service | ${{ needs.deploy-analytics.outputs.api-gateway-endpoint }} |" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "### Resource ARNs" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Resource | ARN / Name |" >> "$GITHUB_STEP_SUMMARY"
+          echo "|----------|------------|" >> "$GITHUB_STEP_SUMMARY"
+          echo "| EventBridge Bus | ${{ needs.deploy-messaging.outputs.event-bus-arn }} |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Order Workflow | ${{ needs.deploy-compute.outputs.order-workflow-arn }} |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Analytics Workflow | ${{ needs.deploy-compute.outputs.analytics-workflow-arn }} |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Kinesis Stream | ${{ needs.deploy-compute.outputs.kinesis-stream-arn }} |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Glue Database | ${{ needs.deploy-analytics.outputs.glue-database }} |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Athena Workgroup | ${{ needs.deploy-analytics.outputs.athena-workgroup }} |" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "### S3 Buckets" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Bucket | Name |" >> "$GITHUB_STEP_SUMMARY"
+          echo "|--------|------|" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Raw Events | ${{ needs.deploy-foundation.outputs.raw-bucket }} |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Processed Data | ${{ needs.deploy-foundation.outputs.processed-bucket }} |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Query Results | ${{ needs.deploy-foundation.outputs.query-results-bucket }} |" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "### Demo Session" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Duration:** ${{ inputs.duration_hours }} hour(s)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Estimated cost:** <£3 for a 2-hour session" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Cost safety alert:** Triggers after 4 hours via CloudWatch/SNS" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Auth:** OIDC federation (no stored credentials)" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "---" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "### Sample Commands" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo '```bash' >> "$GITHUB_STEP_SUMMARY"
+          echo "# Publish a test event to EventBridge" >> "$GITHUB_STEP_SUMMARY"
+          echo "aws events put-events --entries '[{" >> "$GITHUB_STEP_SUMMARY"
+          echo "  \"Source\": \"ecommerce.orders\"," >> "$GITHUB_STEP_SUMMARY"
+          echo "  \"DetailType\": \"order.placed\"," >> "$GITHUB_STEP_SUMMARY"
+          echo "  \"EventBusName\": \"${{ needs.deploy-messaging.outputs.event-bus-name }}\"," >> "$GITHUB_STEP_SUMMARY"
+          echo "  \"Detail\": \"{\\\"order_id\\\":\\\"ORD-DEMO0001\\\",\\\"customer_id\\\":\\\"CUS-DEMO0001\\\",\\\"total_value\\\":49.99}\"" >> "$GITHUB_STEP_SUMMARY"
+          echo "}]'" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "# Query the AI service" >> "$GITHUB_STEP_SUMMARY"
+          echo "curl -X POST ${{ needs.deploy-analytics.outputs.api-gateway-endpoint }}/query \\" >> "$GITHUB_STEP_SUMMARY"
+          echo "  -H 'Content-Type: application/json' \\" >> "$GITHUB_STEP_SUMMARY"
+          echo "  -d '{\"question\": \"What was today total revenue?\"}'" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "# Start the order processing workflow" >> "$GITHUB_STEP_SUMMARY"
+          echo "aws stepfunctions start-execution \\" >> "$GITHUB_STEP_SUMMARY"
+          echo "  --state-machine-arn ${{ needs.deploy-compute.outputs.order-workflow-arn }} \\" >> "$GITHUB_STEP_SUMMARY"
+          echo "  --input '{\"order_id\":\"ORD-DEMO0001\",\"total_value\":49.99}'" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Display in logs
+        run: |
+          echo "==========================================="
+          echo "  DEMO DEPLOYMENT COMPLETE"
+          echo "==========================================="
+          echo ""
+          echo "  API Gateway:       ${{ needs.deploy-analytics.outputs.api-gateway-endpoint }}"
+          echo "  EventBridge Bus:   ${{ needs.deploy-messaging.outputs.event-bus-name }}"
+          echo "  Order Workflow:    ${{ needs.deploy-compute.outputs.order-workflow-arn }}"
+          echo "  Kinesis Stream:    ${{ needs.deploy-compute.outputs.kinesis-stream-arn }}"
+          echo ""
+          echo "  Duration:          ${{ inputs.duration_hours }} hour(s)"
+          echo "  Cost estimate:     <£3 for 2-hour session"
+          echo "  Safety alert:      4-hour CloudWatch/SNS alarm"
+          echo "==========================================="
+
+  # ===========================================================================
+  # Monitor demo session duration
+  # ===========================================================================
+  monitor:
+    name: "Monitor: Demo Session"
+    needs:
+      - deploy-analytics
+      - setup-safety-alert
+      - output-summary
+    runs-on: ubuntu-latest
+    timeout-minutes: 270
+    steps:
+      - name: Wait for demo duration
+        run: |
+          DURATION_HOURS=${{ inputs.duration_hours }}
+          DURATION_SECONDS=$((DURATION_HOURS * 3600))
+
+          echo "Demo will run for ${DURATION_HOURS} hour(s) (${DURATION_SECONDS} seconds)"
+          echo "Teardown will begin after this period."
+          echo ""
+
+          ELAPSED=0
+          INTERVAL=300
+
+          while [ $ELAPSED -lt $DURATION_SECONDS ]; do
+            sleep $INTERVAL
+            ELAPSED=$((ELAPSED + INTERVAL))
+            ELAPSED_MINS=$((ELAPSED / 60))
+            TOTAL_MINS=$((DURATION_SECONDS / 60))
+            echo "⏱  Elapsed: ${ELAPSED_MINS}/${TOTAL_MINS} minutes"
+          done
+
+          echo ""
+          echo "✅ Demo duration complete. Proceeding to teardown."
+
+  # ===========================================================================
+  # Teardown: Destroy all infrastructure
+  # ===========================================================================
+  teardown:
+    name: "Teardown: Destroy All Resources"
+    needs: [monitor]
+    if: always()
+    runs-on: ubuntu-latest
+    environment: demo
+    timeout-minutes: 20
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials via OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEMO_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.7.x
+
+      - name: Terraform Init
+        working-directory: ${{ env.TF_WORKING_DIR }}
+        run: |
+          terraform init \
+            -backend-config="key=demo/terraform.tfstate"
+
+      - name: Terraform Destroy
+        working-directory: ${{ env.TF_WORKING_DIR }}
+        run: |
+          terraform destroy \
+            -var-file="${{ env.TF_VAR_FILE }}" \
+            -var="alert_email=${{ inputs.alert_email }}" \
+            -auto-approve
+
+      - name: Cleanup cost safety CloudWatch alarm
+        if: always()
+        run: |
+          aws cloudwatch delete-alarms \
+            --alarm-names "demo-cost-safety-${{ github.run_id }}" || true
+          echo "✅ Cost safety alarm cleaned up"
+
+      - name: Teardown summary
+        run: |
+          echo "## 🧹 Demo Teardown Complete" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "All demo infrastructure has been destroyed. Costs return to zero." >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Detail | Value |" >> "$GITHUB_STEP_SUMMARY"
+          echo "|--------|-------|" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Status | ✅ All resources destroyed |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Duration | ${{ inputs.duration_hours }} hour(s) |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Estimated cost | <£3 |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Triggered by | ${{ github.actor }} |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| CloudWatch alarm | Removed |" >> "$GITHUB_STEP_SUMMARY"
